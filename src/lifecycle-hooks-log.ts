@@ -104,7 +104,14 @@ export default function (pi: ExtensionAPI & ExtensionContext) {
 
 		if (event.reason === "new" || event.reason === "resume" || event.reason === "fork") {
 			const prev = event.previousSessionFile ? ` from ${event.previousSessionFile}` : "";
-			pi.ui.notify(`Lifecycle hooks log started (session start${prev})`, "info");
+			// The UI lives on the handler's ctx, not on the API object: ExtensionAPI
+			// has no `ui` member at all (pi's types confirm it), so `pi.ui.notify` threw
+			// "Cannot read properties of undefined (reading 'notify')" and pi painted an
+			// error box over every resumed session. Only interactive mode renders those
+			// errors, which is why a headless verification run looked clean.
+			if (ctx?.hasUI !== false) {
+				ctx?.ui?.notify(`Lifecycle hooks log started (session start${prev})`, "info");
+			}
 		}
 	});
 
