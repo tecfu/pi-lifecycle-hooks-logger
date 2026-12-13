@@ -22,14 +22,46 @@ export interface HookLogEntry {
 
 /** Truncate a prompt to MAX_PROMPT_PREVIEW characters with ellipsis. */
 export function truncatePrompt(prompt: string): string {
-	return prompt.length > MAX_PROMPT_PREVIEW
-		? `${prompt.slice(0, MAX_PROMPT_PREVIEW)}…`
-		: prompt;
+	if (typeof prompt !== "string") return "";
+	// Slice by code point, not UTF-16 code unit: slicing an emoji string by
+	// code units can split a surrogate pair and emit a lone surrogate.
+	const points = Array.from(prompt);
+	return points.length > MAX_PROMPT_PREVIEW ? `${points.slice(0, MAX_PROMPT_PREVIEW).join("")}…` : prompt;
+}
+
+/** JSON.stringify that cannot throw: circular or unserializable values degrade to a marker. */
+export function safeStringify(value: unknown): string {
+	if (typeof value === "string") return value;
+	try {
+		return JSON.stringify(value) ?? "";
+	} catch {
+		return "[unserializable]";
+	}
+}
+
+/**
+ * Extract plain text from pi message content. Real pi messages carry an
+ * array of content blocks ({type:"text",text} | thinking | toolCall | ...),
+ * not a bare string — a string check here made message-preview unreachable.
+ * Custom messages may carry either shape.
+ */
+export function extractTextContent(content: unknown): string | undefined {
+	if (typeof content === "string") return content;
+	if (!Array.isArray(content)) return undefined;
+	const parts: string[] = [];
+	for (const block of content) {
+		if (block && typeof block === "object" && (block as { type?: unknown }).type === "text") {
+			const text = (block as { text?: unknown }).text;
+			if (typeof text === "string") parts.push(text);
+		}
+	}
+	return parts.length > 0 ? parts.join("") : undefined;
 }
 
 /** Extract model info from the extension context. */
-export function modelInfo(ctx: ExtensionContext): string | undefined {
-	return ctx.model ? `${ctx.model.provider}/${ctx.model.id}` : undefined;
+export function modelInfo(ctx?: ExtensionContext | null): string | undefined {
+	const model = ctx?.model;
+	return model?.provider && model?.id ? `${model.provider}/${model.id}` : undefined;
 }
 
 /** Build a base log entry with common fields. */
@@ -76,7 +108,7 @@ export function buildMessageEntry(
 	promptId: number,
 	promptText?: string,
 	model?: string,
-	message?: { role?: string; customType?: string; id?: string; content?: string },
+	message?: { role?: string; customType?: string; id?: string; content?: unknown },
 ): HookLogEntry {
 	const entry = buildBaseEntry(sessionId, hook, promptId, promptText, model);
 
@@ -84,8 +116,9 @@ export function buildMessageEntry(
 		entry["message-role"] = message.role;
 		entry["message-type"] = message.customType;
 		entry["message-id"] = message.id;
-		if (message.content && typeof message.content === "string") {
-			entry["message-preview"] = truncatePrompt(message.content);
+		const previewText = extractTextContent(message.content);
+		if (previewText) {
+			entry["message-preview"] = truncatePrompt(previewText);
 		}
 	}
 
@@ -100,7 +133,7 @@ export function buildTurnEntry(
 	promptId: number,
 	promptText?: string,
 	model?: string,
-	message?: { role?: string; customType?: string; id?: string; content?: string },
+	message?: { role?: string; customType?: string; id?: string; content?: unknown },
 	toolResults?: { role?: string }[],
 ): HookLogEntry {
 	const entry = buildBaseEntry(sessionId, hook, promptId, promptText, model);
@@ -149,7 +182,7 @@ export function buildToolUpdateEntry(
 	sessionId: string,
 	toolCallId: string,
 	toolName: string,
-	partialResult: string | object,
+	partialResult: unknown,
 	promptId: number = 0,
 	promptText?: string,
 	model?: string,
@@ -157,10 +190,7 @@ export function buildToolUpdateEntry(
 	const entry = buildBaseEntry(sessionId, "tool_execution_update", promptId, promptText, model);
 	entry["tool-call-id"] = toolCallId;
 	entry["tool-name"] = toolName;
-	entry["partial-result-preview"] =
-		typeof partialResult === "string"
-			? truncatePrompt(partialResult)
-			: truncatePrompt(JSON.stringify(partialResult));
+	entry["partial-result-preview"] = truncatePrompt(safeStringify(partialResult));
 
 	return entry;
 }

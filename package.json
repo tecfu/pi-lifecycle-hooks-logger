@@ -36,6 +36,8 @@
   },
   "scripts": {
     "prepare": "node scripts/setup-dev-host.mjs",
+    "prepublishOnly": "bun run check-types && bun test && bun run build",
+    "boot-smoke": "node scripts/boot-smoke.mjs",
     "build": "rolldown -c",
     "check-types": "tsc --noEmit",
     "test": "bun test"

@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import lifecycleLog from "../src/lifecycle-hooks-log.ts";
@@ -19,6 +19,7 @@ const pi = {
 	getFlag: () => out,
 };
 const ctx = {
+	mode: "tui",
 	hasUI: true,
 	ui: { notify: (message: string, type?: string) => notices.push({ message, type }) },
 	sessionManager: { getSessionId: () => "sess-abc" },
@@ -33,6 +34,10 @@ const fire = async (hook: string, event: Record<string, unknown>) => {
 };
 
 describe("log writing", () => {
+	test("log file is created private (0600)", async () => {
+		await fire("session_start", { reason: "startup" }); // first append creates the file
+		expect(statSync(out).mode & 0o777).toBe(0o600);
+	});
 	test("session_start never truncates the shared file", async () => {
 		writeFileSync(out, "line from another process\n");
 		await fire("session_start", { reason: "startup" });
@@ -40,7 +45,10 @@ describe("log writing", () => {
 	});
 
 	test("session_start logs a marker with pid and reason", async () => {
-		const entry = JSON.parse(lines()[1] as string);
+		const before = lines().length;
+		await fire("session_start", { reason: "startup" });
+		const entry = JSON.parse(lines().at(-1) as string);
+		expect(lines().length).toBe(before + 1);
 		expect(entry.hook).toBe("session_start");
 		expect(entry.context).toBe("startup");
 		expect(entry.pid).toBe(process.pid);
@@ -49,7 +57,7 @@ describe("log writing", () => {
 	test("session-id and model come from the handler ctx", async () => {
 		await fire("agent_start", {});
 		await fire("message_end", { message: { role: "assistant" } });
-		for (const raw of lines().slice(2)) {
+		for (const raw of lines().slice(-2)) {
 			const entry = JSON.parse(raw);
 			expect(entry["session-id"]).toBe("sess-abc");
 			expect(entry.model).toBe("selfhosted-asus-gx10/Qwen/Qwen3.8-Flash-Next");
@@ -81,9 +89,15 @@ describe("session_start notice", () => {
 		expect(notices.length).toBe(0);
 	});
 
-	test("a session with no UI is not notified into a crash", async () => {
-		// --print and piped rpc have no dialog surface; the log line still lands.
+	test("rpc/print mode is not notified (mode gate, not hasUI)", async () => {
+		// pi reports hasUI:true in rpc too (UI is bridged to JSON-RPC), so notify
+		// is gated on ctx.mode === "tui"; the log line still lands either way.
 		notices.length = 0;
+		await handlers.get("session_start")?.({ reason: "new" } as never, {
+			...ctx,
+			mode: "rpc",
+		} as never);
+		expect(notices.length).toBe(0);
 		await handlers.get("session_start")?.({ reason: "new" } as never, {
 			...ctx,
 			hasUI: false,
@@ -91,5 +105,45 @@ describe("session_start notice", () => {
 		} as never);
 		expect(notices.length).toBe(0);
 		expect(lines().at(-1)).toContain('"hook":"session_start"');
+	});
+});
+
+describe("hostile payloads through the wiring", () => {
+	test("tool_execution_update with circular/undefined partialResult never throws", async () => {
+		const circular: Record<string, unknown> = {};
+		circular.self = circular;
+		await fire("tool_execution_update", { toolCallId: "tc1", toolName: "bash", partialResult: circular });
+		await fire("tool_execution_update", { toolCallId: "tc2", toolName: "bash", partialResult: undefined });
+		const lastTwo = lines().slice(-2).map((l) => JSON.parse(l));
+		expect(lastTwo[0]["partial-result-preview"]).toBe("[unserializable]");
+		expect(lastTwo[1]["partial-result-preview"]).toBe("");
+	});
+	test("message_end preview comes from real content-block arrays", async () => {
+		await fire("message_end", {
+			message: { role: "assistant", id: "m9", content: [{ type: "text", text: "real-shape preview" }] },
+		});
+		const entry = JSON.parse(lines().at(-1) as string);
+		expect(entry["message-preview"]).toBe("real-shape preview");
+	});
+});
+
+describe("prompt attribution", () => {
+	test("a steering input mid-turn does not re-id the running turn", async () => {
+		await fire("input", { text: "first prompt" });
+		await fire("before_agent_start", { messageType: "user", prompt: "first prompt" });
+		await fire("agent_start", {});
+		await fire("input", { text: "steering follow-up" });
+		await fire("message_end", { message: { role: "assistant", id: "mx", content: [{ type: "text", text: "hi" }] } });
+		const entry = JSON.parse(lines().at(-1) as string);
+		expect(entry.prompt).toBe("first prompt");
+	});
+	test("custom before_agent_start uses its own message text, not the previous prompt", async () => {
+		await fire("agent_settled", {});
+		await fire("before_agent_start", {
+			messageType: "custom",
+			message: { customType: "note", content: [{ type: "text", text: "custom run text" }] },
+		});
+		const entry = JSON.parse(lines().at(-1) as string);
+		expect(entry.prompt).toBe("custom run text");
 	});
 });

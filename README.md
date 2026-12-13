@@ -132,7 +132,7 @@ On each `session_start` event, the extension:
 
 The log is append-only and is never truncated: the default path is shared by every
 running Pi process, so a reset from one process would eat the others' lines. Tell
-sessions apart by `session-id` (or `pid` on the marker lines).
+sessions apart by `session-id` (or `pid` on the marker lines). Past `PI_LIFECYCLE_HOOKS_LOG_MAX_BYTES` (default 16 MiB) the file is renamed to `<path>.1` and a fresh file started.
 
 ## Lifecycle hooks reference
 
@@ -173,7 +173,7 @@ The extension intentionally does **not** log these hooks, as they are outside a 
 |------|---------|
 | `session_before_switch` | `/new` or `/resume` — can cancel the switch |
 | `session_shutdown` | Before session runtime is torn down (exit, reload, switch) |
-| `session_start` | After a new/resumed/forked session starts (used internally to clear the log) |
+| `session_start` | After a new/resumed/forked session starts (marker line appended; the shared log is append-only and never cleared) |
 | `resources_discover` | After `session_start` — extensions contribute skill/prompt/theme paths |
 | `session_before_fork` | `/fork` or `/clone` — can cancel the fork |
 | `session_before_compact` | Before compaction — can cancel or customize |
@@ -254,11 +254,10 @@ bun run build         # Build bundle
 ┌────────────────────────────────────────────┐
 │  JSONL log file                            │
 │  ──────────────────────────────────────    │
-│  {"ts":"...","hook":"input",...}           │
 │  {"ts":"...","hook":"before_agent_start",..│
 │  {"ts":"...","hook":"message_start",...}   │
 │  ...                                       │
-│  (cleared on session_start)                │
+│  (append-only; rotated past 16 MiB by default)                │
 └────────────────────────────────────────────┘
 ```
 
@@ -271,7 +270,7 @@ src/
 index.ts                             # Re-exports default; discovered by Pi
 ```
 
-**`lifecycle-hooks-log-helpers.ts`** — No Pi dependencies. Each factory function takes primitives and returns a `HookLogEntry` record. All 49 unit tests cover this module.
+**`lifecycle-hooks-log-helpers.ts`** — No Pi dependencies. Each factory function takes primitives and returns a `HookLogEntry` record. Unit tests cover this module in isolation, plus write-path tests for the entrypoint wiring.
 
 **`lifecycle-hooks-log.ts`** — Imports helpers, registers the CLI flag, resolves the output path, and wires up 19 Pi lifecycle listeners. Handles session lifecycle (marker line, reset counters). `session-id` and `model` are read from the handler `ctx`, not from the extension API object.
 
@@ -283,4 +282,4 @@ index.ts                             # Re-exports default; discovered by Pi
 - **Append-only writes**: Each entry is appended atomically. A single failed write does not corrupt the file.
 - **No buffering**: Entries are written immediately as hooks fire. No in-memory queue means minimal memory footprint.
 - **Zero config**: Works out of the box with `/tmp/pi-lifecycle-hooks.jsonl` as the default output path.
-- **Session isolation**: The log is cleared on each `session_start` so it never grows unbounded and never bleeds across sessions.
+- **Session isolation**: The log is append-only (a truncate from one process would eat other running processes' lines); sessions are told apart by `session-id` (markers also carry `pid`). Size is capped by rename-rotation to `<path>.1` past `PI_LIFECYCLE_HOOKS_LOG_MAX_BYTES` (default 16 MiB), and the file is created mode `0600` with `O_NOFOLLOW` because entries contain prompt previews.

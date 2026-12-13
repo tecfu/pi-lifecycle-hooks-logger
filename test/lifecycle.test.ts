@@ -11,6 +11,8 @@ import {
 	buildToolUpdateEntry,
 	buildTurnEntry,
 	modelInfo,
+	extractTextContent,
+	safeStringify,
 	truncatePrompt,
 	MAX_PROMPT_PREVIEW,
 } from "../src/lifecycle-hooks-log-helpers.ts";
@@ -36,8 +38,11 @@ describe("truncatePrompt", () => {
 		const unicode = "🦊🦊�🦊".repeat(30);
 		const result = truncatePrompt(unicode);
 
-		expect(result.length).toBe(MAX_PROMPT_PREVIEW + 1);
+		// Length is measured in code points now: slicing by UTF-16 code units
+		// (the old behaviour) split surrogate pairs and emitted lone surrogates.
+		expect(Array.from(result).length).toBe(MAX_PROMPT_PREVIEW + 1);
 		expect(result).toContain("…");
+		for (const ch of result) expect(ch.codePointAt(0)).toBeGreaterThanOrEqual(0);
 	});
 });
 
@@ -57,9 +62,9 @@ describe("modelInfo", () => {
 		expect(modelInfo(ctx)).toBeUndefined();
 	});
 
-	test("formats empty provider and id", () => {
+	test("returns undefined for empty provider or id", () => {
 		const ctx = { model: { provider: "", id: "" } } as never;
-		expect(modelInfo(ctx)).toBe("/");
+		expect(modelInfo(ctx)).toBeUndefined();
 	});
 });
 
@@ -415,5 +420,58 @@ describe("buildAfterProviderResponseEntry", () => {
 describe("MAX_PROMPT_PREVIEW constant", () => {
 	test("is set to 100", () => {
 		expect(MAX_PROMPT_PREVIEW).toBe(100);
+	});
+});
+describe("real pi message shapes", () => {
+	test("extracts text from pi 1.x content-block arrays", () => {
+		const text = extractTextContent([
+			{ type: "thinking", thinking: "internal" },
+			{ type: "text", text: "hello " },
+			{ type: "toolCall", name: "read" },
+			{ type: "text", text: "world" },
+		]);
+		expect(text).toBe("hello world");
+	});
+	test("buildMessageEntry previews array content (the shape pi actually sends)", () => {
+		const entry = buildMessageEntry("s", "message_end", 1, "p", "m", {
+			role: "assistant",
+			id: "m1",
+			content: [{ type: "text", text: "actual assistant text" }],
+		});
+		expect(entry["message-preview"]).toBe("actual assistant text");
+	});
+	test("extractTextContent passes bare strings through (custom messages) and rejects junk", () => {
+		expect(extractTextContent("plain")).toBe("plain");
+		expect(extractTextContent(42)).toBeUndefined();
+		expect(extractTextContent([{ type: "image", data: "x" }])).toBeUndefined();
+	});
+});
+
+describe("hostile tool-update payloads", () => {
+	test("undefined partialResult does not throw", () => {
+		const entry = buildToolUpdateEntry("s", "tc", "bash", undefined, 1, "p", "m");
+		expect(entry["partial-result-preview"]).toBe("");
+	});
+	test("circular partialResult does not throw", () => {
+		const circular: Record<string, unknown> = {};
+		circular.self = circular;
+		const entry = buildToolUpdateEntry("s", "tc", "bash", circular, 1, "p", "m");
+		expect(entry["partial-result-preview"]).toBe("[unserializable]");
+	});
+	test("safeStringify passes strings through and degrades bigints", () => {
+		expect(safeStringify("already")).toBe("already");
+		expect(safeStringify(10n)).toBe("[unserializable]");
+	});
+});
+
+describe("truncatePrompt code points", () => {
+	test("never emits a lone surrogate", () => {
+		const out = truncatePrompt("a".repeat(99) + "🦊" + "b".repeat(10));
+		for (const ch of out) expect(ch.codePointAt(0)).toBeGreaterThanOrEqual(0);
+		expect(out).toContain("🦊");
+		expect(out.endsWith("…")).toBe(true);
+	});
+	test("non-string input degrades to empty string", () => {
+		expect(truncatePrompt(undefined as never)).toBe("");
 	});
 });

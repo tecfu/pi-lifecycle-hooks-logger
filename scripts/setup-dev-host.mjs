@@ -61,6 +61,9 @@ function installHost() {
   const want = pinnedVersion();
   const have = installedHostVersion();
   if (have === want) return { action: "cached", version: have };
+  // A range pin (PI_HOST_VERSION) never equals the installed exact version;
+  // without this branch every `prepare` reinstalls the host tree.
+  if (have && /[^0-9.]/.test(want)) return { action: "range-cached", version: have };
   const pm = which("bun") ? "bun" : which("npm") ? "npm" : null;
   if (!pm) {
     throw new Error(
@@ -76,18 +79,23 @@ function installHost() {
 
 function which(cmd) {
   const dirs = (process.env.PATH ?? "").split(path.delimiter);
-  return dirs.some((dir) => {
-    const candidate = path.join(dir, cmd);
-    try {
-      fs.accessSync(candidate, fs.constants.X_OK);
-      return true;
-    } catch {
-      return false;
-    }
-  });
+  // Windows resolves bare names through PATHEXT (.EXE/.CMD/.BAT...); without
+  // this, `bun`/`npm` are never found on win32 and the host install fails.
+  const exts =
+    process.platform === "win32" ? (process.env.PATHEXT || ".EXE;.CMD;.BAT").split(";").filter(Boolean) : [""];
+  return dirs.some((dir) =>
+    exts.some((ext) => {
+      try {
+        fs.accessSync(path.join(dir, cmd + ext), fs.constants.X_OK);
+        return true;
+      } catch {
+        return false;
+      }
+    }),
+  );
 }
 
-/** Symlink `node_modules/specifier>` at the pinned copy in test/host. */
+/** Symlink `node_modules/<specifier>` at the pinned copy in test/host. */
 function link(specifier) {
   const target = path.join(hostDir, "node_modules", specifier);
   if (!fs.existsSync(target)) {
@@ -104,7 +112,8 @@ function link(specifier) {
     // removing, so replace it rather than keep both.
     fs.rmSync(linkPath, { recursive: true, force: true });
   }
-  fs.symlinkSync(path.relative(path.dirname(linkPath), target), linkPath, "dir");
+  // Junctions need no privilege on Windows ("dir" symlinks do, outside Developer Mode).
+  fs.symlinkSync(path.relative(path.dirname(linkPath), target), linkPath, process.platform === "win32" ? "junction" : "dir");
   return "linked";
 }
 

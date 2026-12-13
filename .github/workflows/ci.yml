@@ -13,7 +13,14 @@ jobs:
       - uses: oven-sh/setup-bun@v2
         with:
           bun-version: latest
-      - run: bun install --frozen-lockfile
+      # Frozen host first: the root prepare script installs test/host, and an
+      # unfrozen inner install would silently drift test/host/bun.lock.
+      - run: bun install --frozen-lockfile --cwd test/host
+      - run: PI_DEV_HOST=0 bun install --frozen-lockfile
+      - run: node scripts/setup-dev-host.mjs
       - run: bun test
       - run: bun run check-types
       - run: bun run build
+      # Real-pi boot gate: fake-only suites shipped both the Volta .bin/pi
+      # shadow and the pi.ui crash green. This boots the pinned pi in-repo.
+      - run: node scripts/boot-smoke.mjs
