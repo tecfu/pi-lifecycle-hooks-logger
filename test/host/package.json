@@ -1,0 +1,9 @@
+{
+  "name": "@pi-lifecycle-hooks-logger/dev-host",
+  "version": "0.0.0",
+  "private": true,
+  "description": "Pinned pi host used by type-check and tests only. This manifest exists so installing pi for development never leaves a node_modules/.bin/pi in the repository root: a launcher that resolves the current project's node_modules (Volta does this for its shims) would otherwise make this repo choose which pi binary a developer runs interactively. The root manifest keeps pi as an optional peer, so `bun install` at the root creates no bin link; scripts/setup-dev-host.mjs installs the pinned host here and links it into the root tree for imports. Bump the pinned version deliberately, then re-run `bun install`.",
+  "devDependencies": {
+    "@earendil-works/pi-coding-agent": "1.8.0"
+  }
+}

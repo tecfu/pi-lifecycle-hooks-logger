@@ -64,14 +64,14 @@ describe("session_start notice", () => {
 		notices.length = 0;
 		await fire("session_start", { reason });
 		expect(notices.length).toBe(1);
-		expect(notices[0].message).toContain("Lifecycle hooks log started");
-		expect(notices[0].type).toBe("info");
+		expect(notices[0]!.message).toContain("Lifecycle hooks log started");
+		expect(notices[0]!.type).toBe("info");
 	});
 
 	test("a resumed session that came from a file says so", async () => {
 		notices.length = 0;
 		await fire("session_start", { reason: "resume", previousSessionFile: "/tmp/prev.jsonl" });
-		expect(notices[0].message).toContain("from /tmp/prev.jsonl");
+		expect(notices[0]!.message).toContain("from /tmp/prev.jsonl");
 	});
 
 	test("other reasons stay silent, and nothing throws either way", async () => {

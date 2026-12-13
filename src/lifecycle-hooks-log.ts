@@ -128,16 +128,13 @@ export default function (pi: ExtensionAPI & ExtensionContext) {
 		ctx?.model ? `${ctx.model.provider}/${ctx.model.id}` : undefined;
 
 	pi.on("before_agent_start", async (event, ctx) => {
+		// pi >= 1.x splits this event: user runs carry prompt/images, custom
+		// runs (sendMessage with triggerTurn) carry a CustomMessage instead.
+		const promptText = event.messageType === "user" ? event.prompt : (currentPromptText ?? "");
+		const hasImages = event.messageType === "user" && !!event.images?.length;
 		writeLog(
 			effectiveOutput,
-			buildBeforeAgentStartEntry(
-				sessionOf(ctx),
-				promptId,
-				event.prompt,
-				event.prompt.length,
-				!!event.images?.length,
-				modelOf(ctx),
-			),
+			buildBeforeAgentStartEntry(sessionOf(ctx), promptId, promptText, promptText.length, hasImages, modelOf(ctx)),
 		);
 	});
 
@@ -149,12 +146,10 @@ export default function (pi: ExtensionAPI & ExtensionContext) {
 		writeLog(effectiveOutput, buildAgentEntry(sessionOf(ctx), "agent_end", promptId, currentPromptText, modelOf(ctx)));
 	});
 
-	// @ts-expect-error - agent_settled is a valid Pi hook but is not present in older overload declarations.
 	pi.on("agent_settled", async (event, ctx) => {
 		writeLog(effectiveOutput, buildAgentEntry(sessionOf(ctx), "agent_settled", promptId, currentPromptText, modelOf(ctx)));
 	});
 
-	// @ts-expect-error - before_provider_headers is a valid Pi hook but is not present in older overload declarations.
 	pi.on("before_provider_headers", async (event, ctx) => {
 		writeLog(
 			effectiveOutput,
